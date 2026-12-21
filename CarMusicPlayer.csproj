@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Build:  dotnet build -c Release   (or open in Visual Studio) -->
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <AssemblyName>CarMusicPlayer</AssemblyName>
+    <RootNamespace>CarMusicPlayer</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <UseWindowsForms>true</UseWindowsForms>
+    <!-- Folder that contains your ScriptHookVDotNet3.dll (the GTA V folder) -->
+    <GtaDir Condition="'$(GtaDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Grand Theft Auto V</GtaDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="ScriptHookVDotNet3">
+      <HintPath>$(GtaDir)\ScriptHookVDotNet3.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <PackageReference Include="NAudio" Version="2.2.1" />
+  </ItemGroup>
+</Project>
