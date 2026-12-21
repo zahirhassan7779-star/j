@@ -1,0 +1,26 @@
+name: Build mod
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download ScriptHookVDotNet3.dll
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir shvdn
+          gh release download --repo scripthookvdotnet/scripthookvdotnet --pattern "ScriptHookVDotNet*.zip" --dir shvdn
+          cd shvdn && 7z x -y *.zip > /dev/null
+          find . -name "ScriptHookVDotNet3.dll" -exec cp {} ../ScriptHookVDotNet3.dll \;
+          ls -la ..
+      - name: Build
+        shell: bash
+        run: dotnet build CarMusicPlayer.csproj -c Release -p:GtaDir="$GITHUB_WORKSPACE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CarMusicPlayer-mod
+          path: bin/Release/net48/
