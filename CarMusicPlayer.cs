@@ -3,10 +3,11 @@
 // Modes
 //   Mobile music (phone) : OFF by default. When ON, songs play anywhere (on foot, in any car,
 //                          engine on or off). No car / engine connection, no cabin or distance effect.
-//   Outside car audio    : When ON, after you leave the car the music keeps coming from the car
-//                          as long as ITS ENGINE IS RUNNING. It gets quieter, duller and pans
-//                          left/right the farther you walk from the car.
-//   Normal car mode      : Plays while you sit in a car whose engine is running.
+//   Normal car mode      : Plays while you sit in a car whose engine is running, FIRST PERSON view only.
+//                          Third person view and outside the car it is silent...
+//   Outside car audio    : ...unless this is ON. Then third person view and walking around outside also play,
+//                          as if the sound comes from the car (engine must be running): quieter, duller and
+//                          panned left/right the farther you are from the car.
 //
 // Menu: press O.  Up/Down = move, Enter = toggle/play, Left/Right = change value, Backspace = close.
 using System;
@@ -19,6 +20,7 @@ using System.Reflection;
 using System.Windows.Forms;
 using GTA;
 using GTA.Math;
+using GTA.Native;
 using GTA.UI;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
@@ -356,31 +358,29 @@ namespace CarMusicPlayer
                     if (CarOn(veh))
                     {
                         musicCar = veh;
-                        if (veh.IsEngineRunning) { audible = true; gain = 1f; cut = 14000f; status = "Playing"; }
-                        else status = "Waiting: start the engine";
+                        if (!veh.IsEngineRunning) status = "Waiting: start the engine";
+                        else if (FirstPersonInCar())
+                        {
+                            // inside the car, first person view: clean cabin sound
+                            audible = true; gain = 1f; cut = 14000f; status = "Playing";
+                        }
+                        else if (outsideCar)
+                        {
+                            // third person view with "Outside car audio" ON: it sounds as if it comes from the car (distance from the camera)
+                            audible = CarSound(GameplayCamera.Position, out gain, out pan, out cut);
+                            status = audible ? "Playing (from car)" : "Too far from the car";
+                        }
+                        else status = "Silent: first person view only";
                     }
                     else { musicCar = null; status = "Music OFF in this car"; }
                 }
                 else if (outsideCar && musicCar != null && musicCar.Exists() && musicCar.IsEngineRunning)
                 {
-                    float dist = ped.Position.DistanceTo(musicCar.Position);
-                    float t = dist / OutsideRange;
-                    if (t < 1f)
-                    {
-                        audible = true;
-                        float inv = 1f - t;
-                        gain = inv * inv;
-                        cut = 16000f * (float)Math.Pow(0.15, t);       // 16 kHz near -> ~2.4 kHz far
-                        Vector3 d = musicCar.Position - GameplayCamera.Position;
-                        float h = GameplayCamera.Rotation.Z * (float)Math.PI / 180f;
-                        float len = (float)Math.Sqrt(d.X * d.X + d.Y * d.Y);
-                        if (len > 0.5f)
-                            pan = ((d.X * (float)Math.Cos(h) + d.Y * (float)Math.Sin(h)) / len) * 0.7f * Math.Min(1f, len / 6f);
-                        status = "Playing (from car)";
-                    }
-                    else status = "Too far from the car";
+                    // on foot, "Outside car audio" ON: from the car, quieter and duller the farther you walk away
+                    audible = CarSound(ped.Position, out gain, out pan, out cut);
+                    status = audible ? "Playing (from car)" : "Too far from the car";
                 }
-                else status = veh == null ? "Waiting: sit in a car" : "";
+                else status = "Waiting: sit in a car";
             }
 
             if (audible)
@@ -403,6 +403,31 @@ namespace CarMusicPlayer
             }
 
             if (dirty && Environment.TickCount - lastSavedTick > 3000) SaveIni();
+        }
+
+        // first person view while sitting in a vehicle (same native the DoorLock script uses: view mode 4)
+        static bool FirstPersonInCar()
+        {
+            try { return Function.Call<int>((Hash)0xA4FF579AC0E3AAAEUL) == 4; }   // GET_FOLLOW_VEHICLE_CAM_VIEW_MODE
+            catch { return false; }
+        }
+
+        // sound that comes from musicCar and is heard at "listener": volume / pan / low-pass by distance and camera direction
+        bool CarSound(Vector3 listener, out float gain, out float pan, out float cut)
+        {
+            gain = 0f; pan = 0f; cut = 20000f;
+            float dist = listener.DistanceTo(musicCar.Position);
+            float t = dist / OutsideRange;
+            if (t >= 1f) return false;
+            float inv = 1f - t;
+            gain = inv * inv;
+            cut = 16000f * (float)Math.Pow(0.15, t);       // 16 kHz near -> ~2.4 kHz far
+            Vector3 d = musicCar.Position - GameplayCamera.Position;
+            float h = GameplayCamera.Rotation.Z * (float)Math.PI / 180f;
+            float len = (float)Math.Sqrt(d.X * d.X + d.Y * d.Y);
+            if (len > 0.5f)
+                pan = ((d.X * (float)Math.Cos(h) + d.Y * (float)Math.Sin(h)) / len) * 0.7f * Math.Min(1f, len / 6f);
+            return true;
         }
 
         // ---------- menu ----------
