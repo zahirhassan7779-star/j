@@ -1,13 +1,12 @@
 // CarMusicPlayer - GTA V (ScriptHookVDotNet3) + NAudio
 //
 // Modes
-//   Mobile music (phone) : OFF by default. When ON, songs play anywhere (on foot, in any car,
+//   Mobile music (phone) : OFF at every game start. When ON, songs play anywhere (on foot, in any car,
 //                          engine on or off). No car / engine connection, no cabin or distance effect.
-//   Normal car mode      : Plays while you sit in a car whose engine is running, FIRST PERSON view only.
-//                          Third person view and outside the car it is silent...
-//   Outside car audio    : ...unless this is ON. Then third person view and walking around outside also play,
-//                          as if the sound comes from the car (engine must be running): quieter, duller and
-//                          panned left/right the farther you are from the car.
+//   Music in this car    : OFF for every new car. Each car model remembers its own
+//                          ON/OFF and song in cardb.txt. Plays with engine running, FIRST PERSON view.
+//   Outside car audio    : OFF at every game start. When ON, third person view and walking around outside
+//                          also play, as if the sound comes from the car (engine must be running).
 //
 // Menu: press O.  Up/Down = move, Enter = toggle/play, Left/Right = change value, Backspace = close.
 using System;
@@ -93,6 +92,13 @@ namespace CarMusicPlayer
         }
     }
 
+    // one record of the per-car database
+    class CarData
+    {
+        public bool On;
+        public string Song = "";
+    }
+
     public class CarMusicPlayerScript : Script
     {
         static readonly string[] Ext = { ".mp3", ".wav", ".wma", ".m4a", ".aac", ".flac", ".mp4" };
@@ -107,16 +113,17 @@ namespace CarMusicPlayer
 
         // settings (saved in MusicPlayer.ini)
         bool powerOn = true;
-        bool mobileMusic = false;   // default OFF
-        bool outsideCar = false;    // default OFF
+        bool mobileMusic = false;   // always OFF at game start
+        bool outsideCar = false;    // always OFF at game start
         float volume = 0.8f;
         string lastSongFromIni = "";
         bool dirty;
         int lastSavedTick;
 
-        // per-car on/off (cars.txt: modelHash=1/0)
-        readonly Dictionary<int, bool> cars = new Dictionary<int, bool>();
+        // per-car database (cardb.txt: modelHash <tab> 1/0 <tab> song)
+        readonly Dictionary<string, CarData> cars = new Dictionary<string, CarData>();
         Vehicle musicCar;
+        string activeKey;           // car whose song is currently loaded
 
         // menu
         bool menuOpen;
@@ -167,7 +174,7 @@ namespace CarMusicPlayer
             baseDir = Path.Combine(Path.Combine(GameDir(), "scripts"), "MusicPlayer");
             songsDir = Path.Combine(baseDir, "Songs");
             iniPath = Path.Combine(baseDir, "MusicPlayer.ini");
-            carsPath = Path.Combine(baseDir, "cars.txt");
+            carsPath = Path.Combine(baseDir, "cardb.txt");
             logPath = Path.Combine(baseDir, "MusicPlayer.log");
             try { Directory.CreateDirectory(songsDir); } catch { }
             LoadIni();
@@ -221,8 +228,6 @@ namespace CarMusicPlayer
                             if (float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out f)) volume = Clamp(f, 0f, 1f);
                             break;
                         case "Power": powerOn = v != "0"; break;
-                        case "MobileMusic": mobileMusic = v == "1"; break;
-                        case "OutsideCar": outsideCar = v == "1"; break;
                         case "LastSong": lastSongFromIni = v; break;
                     }
                 }
@@ -239,8 +244,6 @@ namespace CarMusicPlayer
                     "; Car Music Player settings (changed from the menu, press O)",
                     "Volume=" + volume.ToString("0.00", CultureInfo.InvariantCulture),
                     "Power=" + (powerOn ? "1" : "0"),
-                    "MobileMusic=" + (mobileMusic ? "1" : "0"),
-                    "OutsideCar=" + (outsideCar ? "1" : "0"),
                     "LastSong=" + (current >= 0 && current < songs.Count ? Path.GetFileName(songs[current]) : lastSongFromIni)
                 });
                 dirty = false;
@@ -256,9 +259,9 @@ namespace CarMusicPlayer
                 if (!File.Exists(carsPath)) return;
                 foreach (string line in File.ReadAllLines(carsPath))
                 {
-                    string[] p = line.Split('=');
-                    int h;
-                    if (p.Length == 2 && int.TryParse(p[0].Trim(), out h)) cars[h] = p[1].Trim() != "0";
+                    string[] p = line.Split('\t');
+                    if (p.Length != 3) continue;
+                    cars[p[0]] = new CarData { On = p[1] == "1", Song = p[2] };
                 }
             }
             catch (Exception ex) { Log("cars load: " + ex.Message); }
@@ -269,16 +272,61 @@ namespace CarMusicPlayer
             try
             {
                 List<string> l = new List<string>();
-                foreach (KeyValuePair<int, bool> kv in cars) l.Add(kv.Key + "=" + (kv.Value ? "1" : "0"));
+                foreach (KeyValuePair<string, CarData> kv in cars)
+                    l.Add(kv.Key + "\t" + (kv.Value.On ? "1" : "0") + "\t" + kv.Value.Song);
                 File.WriteAllLines(carsPath, l.ToArray());
             }
             catch (Exception ex) { Log("cars save: " + ex.Message); }
         }
 
+        static string CarKey(Vehicle v)
+        {
+            return v.Model.Hash.ToString();
+        }
+
         bool CarOn(Vehicle v)
         {
-            bool b;
-            return !cars.TryGetValue(v.Model.Hash, out b) || b;
+            CarData c;
+            return cars.TryGetValue(CarKey(v), out c) && c.On;   // unknown car = OFF
+        }
+
+        CarData DataFor(Vehicle v)
+        {
+            string key = CarKey(v);
+            CarData c;
+            if (!cars.TryGetValue(key, out c))
+            {
+                c = new CarData();
+                int i = current >= 0 ? current : cursor;
+                if (i >= 0 && i < songs.Count) c.Song = Path.GetFileName(songs[i]);
+                cars[key] = c;
+            }
+            return c;
+        }
+
+        // when the player sits in another car, load that car's own song
+        void LoadCarSong(Vehicle v)
+        {
+            string key = CarKey(v);
+            if (key == activeKey) return;
+            activeKey = key;
+            CarData c;
+            if (!cars.TryGetValue(key, out c)) return;   // new car: keep the last song
+            int i = IndexOfSong(c.Song);
+            if (i < 0) return;
+            if (i != current) { StopTrack(); current = i; dirty = true; }
+            cursor = i;
+        }
+
+        // save the chosen song into the car it belongs to
+        void RememberSong()
+        {
+            if (mobileMusic || current < 0 || current >= songs.Count) return;
+            Vehicle v = Game.Player.Character.CurrentVehicle;
+            if (v == null && outsideCar && musicCar != null && musicCar.Exists()) v = musicCar;
+            if (v == null) return;
+            DataFor(v).Song = Path.GetFileName(songs[current]);
+            SaveCars();
         }
 
         static float Clamp(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -322,7 +370,7 @@ namespace CarMusicPlayer
             if (songs.Count == 0) return;
             current = ((i % songs.Count) + songs.Count) % songs.Count;
             cursor = current;
-            StartCurrent();
+            if (StartCurrent()) RememberSong();
         }
 
         void ChangeSong(int d)
@@ -335,13 +383,17 @@ namespace CarMusicPlayer
         void OnTick(object sender, EventArgs e)
         {
             Init();
+
+            Ped ped = Game.Player.Character;
+            if (mobileMusic) activeKey = null;
+            else if (ped != null && ped.Exists() && ped.CurrentVehicle != null) LoadCarSong(ped.CurrentVehicle);
+
             if (menuOpen) DrawMenu();
 
             bool audible = false;
             float gain = 0f, pan = 0f, cut = 20000f;
             status = "";
 
-            Ped ped = Game.Player.Character;
             if (!powerOn) status = "Power OFF";
             else if (songs.Count == 0) status = "No songs";
             else if (ped == null || !ped.Exists() || !ped.IsAlive) status = "";
@@ -457,8 +509,9 @@ namespace CarMusicPlayer
                 case 2:
                     if (v != null)
                     {
-                        cars[v.Model.Hash] = d == 0 ? !CarOn(v) : d > 0;
-                        if (!CarOn(v)) musicCar = null;
+                        CarData c = DataFor(v);
+                        c.On = d == 0 ? !c.On : d > 0;
+                        if (!c.On) musicCar = null;
                         SaveCars();
                     }
                     break;
