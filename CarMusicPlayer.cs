@@ -8,7 +8,8 @@
 //   Outside car audio    : OFF at every game start. When ON, third person view and walking around outside
 //                          also play, as if the sound comes from the car (engine must be running).
 //
-// Menu: press O.  Up/Down = move, Enter = toggle/play, Left/Right = change value, Backspace = close.
+// O = play / pause.  Shift+O = open / close menu.
+// Menu:  Up/Down = move, Enter = toggle/play, Left/Right = change value, Backspace = close.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -118,6 +119,8 @@ namespace CarMusicPlayer
         float volume = 0.8f;
         string lastSongFromIni = "";
         bool dirty;
+        bool userPaused;            // set with the O key
+        bool playing;               // true while music is audible
         int lastSavedTick;
 
         // per-car database (cardb.txt: modelHash <tab> 1/0 <tab> song)
@@ -183,7 +186,7 @@ namespace CarMusicPlayer
             if (songs.Count == 0)
                 Notification.Show("~y~Music player:~s~ no songs found. Put files in: " + songsDir);
             else
-                Notification.Show("~g~Music player ready~s~ (" + songs.Count + " songs). O = menu");
+                Notification.Show("~g~Music player ready~s~ (" + songs.Count + " songs). O = play/pause, Shift+O = menu");
         }
 
         void ScanSongs()
@@ -241,7 +244,7 @@ namespace CarMusicPlayer
             {
                 File.WriteAllLines(iniPath, new[]
                 {
-                    "; Car Music Player settings (changed from the menu, press O)",
+                    "; Car Music Player settings (changed from the menu, press Shift+O)",
                     "Volume=" + volume.ToString("0.00", CultureInfo.InvariantCulture),
                     "Power=" + (powerOn ? "1" : "0"),
                     "LastSong=" + (current >= 0 && current < songs.Count ? Path.GetFileName(songs[current]) : lastSongFromIni)
@@ -368,6 +371,7 @@ namespace CarMusicPlayer
         void PlaySongIndex(int i)
         {
             if (songs.Count == 0) return;
+            userPaused = false;
             current = ((i % songs.Count) + songs.Count) % songs.Count;
             cursor = current;
             if (StartCurrent()) RememberSong();
@@ -395,6 +399,7 @@ namespace CarMusicPlayer
             status = "";
 
             if (!powerOn) status = "Power OFF";
+            else if (userPaused) status = "Paused (press O)";
             else if (songs.Count == 0) status = "No songs";
             else if (ped == null || !ped.Exists() || !ped.IsAlive) status = "";
             else if (mobileMusic)
@@ -434,6 +439,8 @@ namespace CarMusicPlayer
                 }
                 else status = "Waiting: sit in a car";
             }
+
+            playing = audible;
 
             if (audible)
             {
@@ -486,7 +493,12 @@ namespace CarMusicPlayer
         void OnKeyDown(object sender, KeyEventArgs e)
         {
             if (!inited) return;
-            if (e.KeyCode == Keys.O && !e.Alt && !e.Control) { menuOpen = !menuOpen; if (!menuOpen) { SaveIni(); SaveCars(); } return; }
+            if (e.KeyCode == Keys.O && !e.Alt && !e.Control)
+            {
+                if (!e.Shift) TogglePlay();
+                else { menuOpen = !menuOpen; if (!menuOpen) { SaveIni(); SaveCars(); } }
+                return;
+            }
             if (!menuOpen) return;
             switch (e.KeyCode)
             {
@@ -497,6 +509,28 @@ namespace CarMusicPlayer
                 case Keys.Left: Adjust(-1); break;
                 case Keys.Right: Adjust(1); break;
             }
+        }
+
+        // O key: pause if music is audible, otherwise turn it on
+        void TogglePlay()
+        {
+            if (playing)
+            {
+                userPaused = true;
+                playing = false;
+                Notification.Show("Music: ~y~PAUSED");
+                return;
+            }
+            userPaused = false;
+            powerOn = true;
+            dirty = true;
+            Vehicle v = Game.Player.Character.CurrentVehicle;
+            if (!mobileMusic && v != null && !CarOn(v))
+            {
+                DataFor(v).On = true;
+                SaveCars();
+            }
+            Notification.Show("Music: ~g~ON");
         }
 
         void Adjust(int d)
